@@ -248,6 +248,9 @@ class ProjectsController extends Controller {
 		$project->projectSettings->expiration = $this->utils->newExpDate();
 		$project->projectSettings->children = [];
 
+		// the published copy gets its own trajectory files
+		if($type === 'share') $project->files = $this->trajectoriesController->linkTrajectories($project->files, $new_id);
+
 		// create new entry in DB
 		$this->insertData($project);
 

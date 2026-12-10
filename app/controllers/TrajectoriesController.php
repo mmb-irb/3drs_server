@@ -55,7 +55,8 @@ class TrajectoriesController extends Controller {
 
 		$file = reset($files);
 		$fname = $file->getClientFilename();
-		$filepath = $project.'/'.$structure.'.'.pathinfo($fname)['extension'];
+		// a new name for every upload: published copies and forks may still use the previous file
+		$filepath = $project.'/'.$structure.'-'.uniqid().'.'.pathinfo($fname)['extension'];
 		$size = $file->getSize();
 		//var_dump($this->global['trajPath'].$filepath, $size);
 		$file->moveTo($this->global['trajPath'].$filepath);
@@ -73,6 +74,13 @@ class TrajectoriesController extends Controller {
 
 		list($check_input, $msg_check_input) = $this->checkInputFiles($files);
 		if(!$check_input) return ['error', null, null, $msg_check_input];
+
+		// the file this structure had until now, if any
+		$previous = null;
+		$doc = reset($this->db->getDocuments($this->table, ['_id' => $project], []));
+		foreach (($doc->files ?? []) as $f) {
+			if($f->id === $structure && is_string($f->trajectory->path ?? null)) $previous = $f->trajectory->path;
+		}
 
 		list($path, $size) = $this->saveTrajectory($project, $structure, $files);
 
@@ -99,9 +107,33 @@ class TrajectoriesController extends Controller {
 			['$set' => ['files.$.trajectory' => $data]]
         );
 
+		// remove the previous file, unless another project (a published copy, a fork) still uses it
+		if($previous && $previous !== $path && preg_match('#^[0-9a-f.]+/[0-9a-f]{24}(-[0-9a-f]+)?\.[a-z]+$#D', $previous)
+			&& !$this->db->getDocuments($this->table, ['files.trajectory.path' => $previous], ['limit' => 1])) {
+			@unlink($this->global['trajPath'].$previous);
+		}
+
 		$this->dataController->updateLastUpdate($project);
 
 		return ['success', $project, $data, 'Trajectory successfully added to '.$structure.' structure'];
+
+	}
+
+	// A published copy gets its own name for each trajectory file (a hard link, so no extra disk space): it
+	// doesn't show the address of the editable original, and keeps its file if the original uploads a new one.
+	public function linkTrajectories($files, $project) {
+
+		foreach ($files as $file) {
+			$path = $file->trajectory->path ?? null;
+			if(!is_string($path) || !is_file($this->global['trajPath'].$path)) continue;
+			$newpath = $project.'/'.basename($path);
+			$dir = $this->global['trajPath'].$project;
+			if(!is_dir($dir) && !mkdir($dir, 0755)) continue;
+			if(!@link($this->global['trajPath'].$path, $this->global['trajPath'].$newpath)
+				&& !@copy($this->global['trajPath'].$path, $this->global['trajPath'].$newpath)) continue;
+			$file->trajectory->path = $newpath;
+		}
+		return $files;
 
 	}
 

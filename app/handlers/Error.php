@@ -24,10 +24,12 @@ final class Error extends \Slim\Handlers\Error
 		// Log the message
 		$this->logger->error("API - ".$exception->getMessage(), ["code" => $exception->getCode()]);
 
-		// Return Exception data as JSON
+		// Return Exception data as JSON. Errors thrown by the API carry an HTTP status (400, 403, 404...);
+		// any other (database, PHP) is answered with a plain 500, its details stay in the log
+		$http = is_int($exception->getCode()) && $exception->getCode() >= 400 && $exception->getCode() < 600;
 		$data = [
-			'code'    => $exception->getCode(),
-			'message' => $exception->getMessage(),
+			'code'    => $http ? $exception->getCode() : 500,
+			'message' => $http ? $exception->getMessage() : 'Internal error;',
 		];
 
 		$response = $response->withStatus($data['code'])

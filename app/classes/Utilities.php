@@ -212,6 +212,78 @@ class Utilities extends Model {
 
 		return substr($uid, 0, $len);
 	}
-	
+
+	// Captions are shown as HTML, so keep only the formatting the caption editor makes (paragraphs, bold,
+	// italic, underline, links, text colours). The result is written out again from scratch, with every
+	// text and attribute escaped: scripts, event handlers or any other markup can't get through.
+	public function sanitizeHTML($html) {
+
+		$doc = new \DOMDocument();
+		$errors = libxml_use_internal_errors(true);
+		$doc->loadHTML('<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>'.$html.'</body></html>', LIBXML_NONET);
+		libxml_clear_errors();
+		libxml_use_internal_errors($errors);
+
+		$body = $doc->getElementsByTagName('body')->item(0);
+		return $body ? $this->sanitizeNodes($body->childNodes) : '';
+
+	}
+
+	private function sanitizeNodes($nodes) {
+
+		// tags kept, and tags removed together with their content; any other tag is removed but its text is kept
+		$allowed = ['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'span', 'a', 'sub', 'sup', 'ol', 'ul', 'li', 'blockquote', 'code', 'pre'];
+		$dropped = ['script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'noscript', 'noembed', 'noframes', 'template', 'textarea', 'select', 'option', 'title', 'xmp', 'plaintext', 'svg', 'math', 'head', 'meta', 'link', 'base'];
+
+		$out = '';
+		foreach ($nodes as $node) {
+			if($node instanceof \DOMText) {
+				$out .= str_replace("\u{00A0}", '&nbsp;', htmlspecialchars($node->nodeValue, ENT_NOQUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8'));
+			} elseif($node instanceof \DOMElement) {
+				$tag = strtolower($node->nodeName);
+				if(in_array($tag, $dropped, true)) continue;
+				$inner = $this->sanitizeNodes($node->childNodes);
+				if(!in_array($tag, $allowed, true)) {
+					$out .= $inner;
+					continue;
+				}
+				$attrs = '';
+				foreach ($node->attributes as $attr) {
+					$name = strtolower($attr->name);
+					if($this->allowedAttribute($tag, $name, $attr->value))
+						$attrs .= ' '.$name.'="'.htmlspecialchars($attr->value, ENT_COMPAT | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8').'"';
+				}
+				$out .= $tag === 'br' ? '<br'.$attrs.'>' : '<'.$tag.$attrs.'>'.$inner.'</'.$tag.'>';
+			}
+			// comments and anything else are left out
+		}
+		return $out;
+
+	}
+
+	private function allowedAttribute($tag, $name, $value) {
+
+		switch ($name) {
+			case 'href':
+				// web, mail and phone links, or links without a scheme; browsers ignore spaces and
+				// control characters in a scheme ("java script:"), so they are removed before checking it
+				$url = preg_replace('/[\x00-\x20\x7F]+/', '', $value);
+				return $tag === 'a' && (!preg_match('/^([a-z][a-z0-9+.\-]*):/i', $url, $m) || in_array(strtolower($m[1]), ['http', 'https', 'mailto', 'tel'], true));
+			case 'target':
+				return $tag === 'a' && $value === '_blank';
+			case 'rel':
+				return $tag === 'a' && preg_match('/^[a-z ]*$/D', $value);
+			case 'style':
+				// only text colours, which pasted text keeps
+				foreach (array_filter(array_map('trim', explode(';', $value)), 'strlen') as $declaration) {
+					if(!preg_match('/^(color|background-color)\s*:\s*(#[0-9a-f]{3,8}|rgba?\(\s*[0-9.]+%?\s*(,\s*[0-9.]+%?\s*){2,3}\)|[a-z]{3,20})$/iD', $declaration)) return false;
+				}
+				return true;
+			default:
+				return false;
+		}
+
+	}
+
 }
 
