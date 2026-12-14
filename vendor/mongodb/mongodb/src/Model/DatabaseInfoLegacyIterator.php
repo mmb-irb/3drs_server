@@ -1,6 +1,26 @@
 <?php
+/*
+ * Copyright 2015-present MongoDB, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *   https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 namespace MongoDB\Model;
+
+use function current;
+use function key;
+use function next;
+use function reset;
 
 /**
  * DatabaseInfoIterator for inline listDatabases command results.
@@ -10,30 +30,22 @@ namespace MongoDB\Model;
  *
  * @internal
  * @see \MongoDB\Client::listDatabases()
- * @see http://docs.mongodb.org/manual/reference/command/listDatabases/
+ * @see https://mongodb.com/docs/manual/reference/command/listDatabases/
+ * @deprecated
  */
 class DatabaseInfoLegacyIterator implements DatabaseInfoIterator
 {
-    private $databases;
-
-    /**
-     * Constructor.
-     *
-     * @param array $databases
-     */
-    public function __construct(array $databases)
+    public function __construct(private array $databases)
     {
-        $this->databases = $databases;
     }
 
     /**
      * Return the current element as a DatabaseInfo instance.
      *
      * @see DatabaseInfoIterator::current()
-     * @see http://php.net/iterator.current
-     * @return DatabaseInfo
+     * @see https://php.net/iterator.current
      */
-    public function current()
+    public function current(): DatabaseInfo
     {
         return new DatabaseInfo(current($this->databases));
     }
@@ -41,10 +53,9 @@ class DatabaseInfoLegacyIterator implements DatabaseInfoIterator
     /**
      * Return the key of the current element.
      *
-     * @see http://php.net/iterator.key
-     * @return integer
+     * @see https://php.net/iterator.key
      */
-    public function key()
+    public function key(): int
     {
         return key($this->databases);
     }
@@ -52,9 +63,9 @@ class DatabaseInfoLegacyIterator implements DatabaseInfoIterator
     /**
      * Move forward to next element.
      *
-     * @see http://php.net/iterator.next
+     * @see https://php.net/iterator.next
      */
-    public function next()
+    public function next(): void
     {
         next($this->databases);
     }
@@ -62,9 +73,9 @@ class DatabaseInfoLegacyIterator implements DatabaseInfoIterator
     /**
      * Rewind the Iterator to the first element.
      *
-     * @see http://php.net/iterator.rewind
+     * @see https://php.net/iterator.rewind
      */
-    public function rewind()
+    public function rewind(): void
     {
         reset($this->databases);
     }
@@ -72,10 +83,9 @@ class DatabaseInfoLegacyIterator implements DatabaseInfoIterator
     /**
      * Checks if current position is valid.
      *
-     * @see http://php.net/iterator.valid
-     * @return boolean
+     * @see https://php.net/iterator.valid
      */
-    public function valid()
+    public function valid(): bool
     {
         return key($this->databases) !== null;
     }

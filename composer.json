@@ -1,11 +1,15 @@
 {
 	"require": {
 		"slim/slim": "^3.0",
-		"monolog/monolog": "^1.17"
+		"monolog/monolog": "^1.17",
+		"mongodb/mongodb": "^1.21"
 	},
-	"autoload" :{
-		"psr-4" : {
+	"autoload": {
+		"psr-4": {
 			"App\\": "app"
-		}
+		},
+		"classmap": [
+			"app/"
+		]
 	}
 }

@@ -1,10 +1,37 @@
 <?php
+/*
+ * Copyright 2016-present MongoDB, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *   https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 namespace MongoDB\GridFS;
 
+use Iterator;
+use MongoDB\BSON\Binary;
+use MongoDB\Driver\CursorInterface;
 use MongoDB\Exception\InvalidArgumentException;
 use MongoDB\GridFS\Exception\CorruptFileException;
-use stdClass;
+
+use function assert;
+use function ceil;
+use function floor;
+use function is_integer;
+use function is_object;
+use function property_exists;
+use function sprintf;
+use function strlen;
+use function substr;
 
 /**
  * ReadableStream abstracts the process of reading a GridFS file.
@@ -13,58 +40,59 @@ use stdClass;
  */
 class ReadableStream
 {
-    private $buffer;
-    private $bufferEmpty;
-    private $bufferFresh;
-    private $bytesSeen = 0;
-    private $chunkSize;
-    private $chunkOffset = 0;
-    private $chunksIterator;
-    private $collectionWrapper;
-    private $file;
-    private $firstCheck = true;
-    private $iteratorEmpty = false;
-    private $length;
-    private $numChunks;
+    private ?string $buffer = null;
+
+    private int $bufferOffset = 0;
+
+    private int $chunkSize;
+
+    private int $chunkOffset = 0;
+
+    /** @var (CursorInterface&Iterator)|null */
+    private ?Iterator $chunksIterator = null;
+
+    private int $expectedLastChunkSize = 0;
+
+    private int $length;
+
+    private int $numChunks = 0;
 
     /**
      * Constructs a readable GridFS stream.
      *
      * @param CollectionWrapper $collectionWrapper GridFS collection wrapper
-     * @param stdClass          $file              GridFS file document
+     * @param object            $file              GridFS file document
      * @throws CorruptFileException
      */
-    public function __construct(CollectionWrapper $collectionWrapper, stdClass $file)
+    public function __construct(private CollectionWrapper $collectionWrapper, private object $file)
     {
-        if ( ! isset($file->chunkSize) || ! is_integer($file->chunkSize) || $file->chunkSize < 1) {
+        if (! isset($file->chunkSize) || ! is_integer($file->chunkSize) || $file->chunkSize < 1) {
             throw new CorruptFileException('file.chunkSize is not an integer >= 1');
         }
 
-        if ( ! isset($file->length) || ! is_integer($file->length) || $file->length < 0) {
+        if (! isset($file->length) || ! is_integer($file->length) || $file->length < 0) {
             throw new CorruptFileException('file.length is not an integer > 0');
         }
 
-        if ( ! isset($file->_id) && ! property_exists($file, '_id')) {
+        if (! isset($file->_id) && ! property_exists($file, '_id')) {
             throw new CorruptFileException('file._id does not exist');
         }
 
-        $this->file = $file;
         $this->chunkSize = $file->chunkSize;
         $this->length = $file->length;
 
-        $this->chunksIterator = $collectionWrapper->getChunksIteratorByFilesId($file->_id);
-        $this->collectionWrapper = $collectionWrapper;
-        $this->numChunks = ceil($this->length / $this->chunkSize);
-        $this->initEmptyBuffer();
+        if ($this->length > 0) {
+            $this->numChunks = (int) ceil($this->length / $this->chunkSize);
+            $this->expectedLastChunkSize = $this->length - (($this->numChunks - 1) * $this->chunkSize);
+        }
     }
 
     /**
      * Return internal properties for debugging purposes.
      *
-     * @see http://php.net/manual/en/language.oop5.magic.php#language.oop5.magic.debuginfo
-     * @return array
+     * @see https://php.net/manual/en/language.oop5.magic.php#language.oop5.magic.debuginfo
      */
-    public function __debugInfo()
+    public function __debugInfo(): array
     {
         return [
             'bucketName' => $this->collectionWrapper->getBucketName(),
@@ -73,9 +101,31 @@ class ReadableStream
         ];
     }
 
-    public function close()
+    public function close(): void
     {
-        fclose($this->buffer);
+        // Nothing to do
+    }
+
+    public function getFile(): object
+    {
+        return $this->file;
+    }
+
+    public function getSize(): int
+    {
+        return $this->length;
+    }
+
+    /**
+     * Return whether the current read position is at the end of the stream.
+     */
+    public function isEOF(): bool
+    {
+        if ($this->chunkOffset === $this->numChunks - 1) {
+            return $this->bufferOffset >= $this->expectedLastChunkSize;
+        }
+
+        return $this->chunkOffset >= $this->numChunks;
     }
 
     /**
@@ -83,122 +133,175 @@ class ReadableStream
      *
      * Note: this method may return a string smaller than the requested length
      * if data is not available to be read.
-     * 
-     * @param integer $numBytes Number of bytes to read
-     * @return string
-     * @throws InvalidArgumentException if $numBytes is negative
+     *
+     * @param integer $length Number of bytes to read
+     * @throws InvalidArgumentException if $length is negative
      */
-    public function downloadNumBytes($numBytes)
+    public function readBytes(int $length): string
     {
-        if ($numBytes < 0) {
-            throw new InvalidArgumentException(sprintf('$numBytes must be >= zero; given: %d', $numBytes));
+        if ($length < 0) {
+            throw new InvalidArgumentException(sprintf('$length must be >= 0; given: %d', $length));
         }
 
-        if ($numBytes == 0) {
+        if ($this->chunksIterator === null) {
+            $this->initChunksIterator();
+        }
+
+        if ($this->buffer === null && ! $this->initBufferFromCurrentChunk()) {
             return '';
         }
 
-        if ($this->bufferFresh) {
-            rewind($this->buffer);
-            $this->bufferFresh = false;
+        assert($this->buffer !== null);
+
+        $data = '';
+
+        while (strlen($data) < $length) {
+            if ($this->bufferOffset >= strlen($this->buffer) && ! $this->initBufferFromNextChunk()) {
+                break;
+            }
+
+            $initialDataLength = strlen($data);
+            $data .= substr($this->buffer, $this->bufferOffset, $length - $initialDataLength);
+            $this->bufferOffset += strlen($data) - $initialDataLength;
         }
 
-        // TODO: Should we be checking for fread errors here?
-        $output = fread($this->buffer, $numBytes);
-
-        if (strlen($output) == $numBytes) {
-            return $output;
-        }
-
-        $this->initEmptyBuffer();
-
-        $bytesLeft = $numBytes - strlen($output);
-
-        while (strlen($output) < $numBytes && $this->advanceChunks()) {
-            $bytesLeft = $numBytes - strlen($output);
-            $output .= substr($this->chunksIterator->current()->data->getData(), 0, $bytesLeft);
-        }
-
-        if ( ! $this->iteratorEmpty && $this->length > 0 && $bytesLeft < strlen($this->chunksIterator->current()->data->getData())) {
-            fwrite($this->buffer, substr($this->chunksIterator->current()->data->getData(), $bytesLeft));
-            $this->bufferEmpty = false;
-        }
-
-        return $output;
+        return $data;
     }
 
     /**
-     * Return the stream's file document.
+     * Seeks the chunk and buffer offsets for the next read operation.
      *
-     * @return stdClass
+     * @throws InvalidArgumentException if $offset is out of range
      */
-    public function getFile()
+    public function seek(int $offset): void
     {
-        return $this->file;
+        if ($offset < 0 || $offset > $this->file->length) {
+            throw new InvalidArgumentException(sprintf('$offset must be >= 0 and <= %d; given: %d', $this->file->length, $offset));
+        }
+
+        /* Compute the offsets for the chunk and buffer (i.e. chunk data) from
+         * which we will expect to read after seeking. If the chunk offset
+         * changed, we'll also need to reset the buffer.
+         */
+        $lastChunkOffset = $this->chunkOffset;
+        $this->chunkOffset = (int) floor($offset / $this->chunkSize);
+        $this->bufferOffset = $offset % $this->chunkSize;
+
+        if ($lastChunkOffset === $this->chunkOffset) {
+            return;
+        }
+
+        if ($this->chunksIterator === null) {
+            return;
+        }
+
+        // Clear the buffer since the current chunk will be changed
+        $this->buffer = null;
+
+        /* If we are seeking to a previous chunk, we need to reinitialize the
+         * chunk iterator.
+         */
+        if ($lastChunkOffset > $this->chunkOffset) {
+            $this->chunksIterator = null;
+
+            return;
+        }
+
+        /* If we are seeking to a subsequent chunk, we do not need to
+         * reinitalize the chunk iterator. Instead, we can move forward
+         * to $this->chunkOffset.
+         */
+        $numChunks = $this->chunkOffset - $lastChunkOffset;
+        for ($i = 0; $i < $numChunks; $i++) {
+            $this->chunksIterator->next();
+        }
     }
 
     /**
-     * Return the stream's size in bytes.
+     * Return the current position of the stream.
      *
-     * @return integer
+     * This is the offset within the stream where the next byte would be read.
      */
-    public function getSize()
+    public function tell(): int
     {
-        return $this->length;
+        return ($this->chunkOffset * $this->chunkSize) + $this->bufferOffset;
     }
 
-    public function isEOF()
+    /**
+     * Initialize the buffer to the current chunk's data.
+     *
+     * @return boolean Whether there was a current chunk to read
+     * @throws CorruptFileException if an expected chunk could not be read successfully
+     */
+    private function initBufferFromCurrentChunk(): bool
     {
-        return ($this->iteratorEmpty && $this->bufferEmpty);
-    }
-
-    private function advanceChunks()
-    {
-        if ($this->chunkOffset >= $this->numChunks) {
-            $this->iteratorEmpty = true;
-
+        if ($this->chunkOffset === 0 && $this->numChunks === 0) {
             return false;
         }
 
-        if ($this->firstCheck) {
-            $this->chunksIterator->rewind();
-            $this->firstCheck = false;
-        } else {
-            $this->chunksIterator->next();
+        if ($this->chunksIterator === null) {
+            return false;
         }
 
-        if ( ! $this->chunksIterator->valid()) {
+        if (! $this->chunksIterator->valid()) {
             throw CorruptFileException::missingChunk($this->chunkOffset);
         }
 
-        if ($this->chunksIterator->current()->n != $this->chunkOffset) {
-            throw CorruptFileException::unexpectedIndex($this->chunksIterator->current()->n, $this->chunkOffset);
+        $currentChunk = $this->chunksIterator->current();
+        assert(is_object($currentChunk));
+
+        if ($currentChunk->n !== $this->chunkOffset) {
+            throw CorruptFileException::unexpectedIndex($currentChunk->n, $this->chunkOffset);
         }
 
-        $actualChunkSize = strlen($this->chunksIterator->current()->data->getData());
+        if (! $currentChunk->data instanceof Binary) {
+            throw CorruptFileException::invalidChunkData($this->chunkOffset);
+        }
 
-        $expectedChunkSize = ($this->chunkOffset == $this->numChunks - 1)
-            ? ($this->length - $this->bytesSeen)
+        $this->buffer = $currentChunk->data->getData();
+
+        $actualChunkSize = strlen($this->buffer);
+
+        $expectedChunkSize = $this->chunkOffset === $this->numChunks - 1
+            ? $this->expectedLastChunkSize
             : $this->chunkSize;
 
-        if ($actualChunkSize != $expectedChunkSize) {
+        if ($actualChunkSize !== $expectedChunkSize) {
             throw CorruptFileException::unexpectedSize($actualChunkSize, $expectedChunkSize);
         }
-
-        $this->bytesSeen += $actualChunkSize;
-        $this->chunkOffset++;
 
         return true;
     }
 
-    private function initEmptyBuffer()
+    /**
+     * Advance to the next chunk and initialize the buffer to its data.
+     *
+     * @return boolean Whether there was a next chunk to read
+     * @throws CorruptFileException if an expected chunk could not be read successfully
+     */
+    private function initBufferFromNextChunk(): bool
     {
-        if (isset($this->buffer)) {
-            fclose($this->buffer);
+        if ($this->chunkOffset === $this->numChunks - 1) {
+            return false;
         }
 
-        $this->buffer = fopen("php://memory", "w+b");
-        $this->bufferEmpty = true;
-        $this->bufferFresh = true;
+        if ($this->chunksIterator === null) {
+            return false;
+        }
+
+        $this->bufferOffset = 0;
+        $this->chunkOffset++;
+        $this->chunksIterator->next();
+
+        return $this->initBufferFromCurrentChunk();
+    }
+
+    /**
+     * Initializes the chunk iterator starting from the current offset.
+     */
+    private function initChunksIterator(): void
+    {
+        $this->chunksIterator = $this->collectionWrapper->findChunksByFileId($this->file->_id, $this->chunkOffset);
+        $this->chunksIterator->rewind();
     }
 }
