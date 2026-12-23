@@ -3,7 +3,7 @@
 return [
 
 	'settings' => [
-		'displayErrorDetails' => true,
+		'displayErrorDetails' => false,   // true only on your own computer: it shows file paths and code to visitors
 		'logger' => [
 			'name' => '3dRS',
 			'path' => __DIR__ . '/../logs/app.log',
