@@ -2,18 +2,14 @@
 /**
  * Slim Framework (https://slimframework.com)
  *
- * @link      https://github.com/slimphp/Slim
- * @copyright Copyright (c) 2011-2016 Josh Lockhart
- * @license   https://github.com/slimphp/Slim/blob/3.x/LICENSE.md (MIT License)
+ * @license https://github.com/slimphp/Slim/blob/3.x/LICENSE.md (MIT License)
  */
+
 namespace Slim\Http;
 
 use InvalidArgumentException;
 use Slim\Interfaces\Http\CookiesInterface;
 
-/**
- * Cookie helper
- */
 class Cookies implements CookiesInterface
 {
     /**
@@ -42,12 +38,11 @@ class Cookies implements CookiesInterface
         'path' => null,
         'expires' => null,
         'secure' => false,
-        'httponly' => false
+        'httponly' => false,
+        'samesite' => null
     ];
 
     /**
-     * Create new cookies helper
-     *
      * @param array $cookies
      */
     public function __construct(array $cookies = [])
@@ -66,12 +61,7 @@ class Cookies implements CookiesInterface
     }
 
     /**
-     * Get request cookie
-     *
-     * @param  string $name    Cookie name
-     * @param  mixed  $default Cookie default value
-     *
-     * @return mixed Cookie value if present, else default
+     * {@inheritdoc}
      */
     public function get($name, $default = null)
     {
@@ -79,10 +69,7 @@ class Cookies implements CookiesInterface
     }
 
     /**
-     * Set response cookie
-     *
-     * @param string       $name  Cookie name
-     * @param string|array $value Cookie value, or cookie properties
+     * {@inheritdoc}
      */
     public function set($name, $value)
     {
@@ -93,9 +80,7 @@ class Cookies implements CookiesInterface
     }
 
     /**
-     * Convert to `Set-Cookie` headers
-     *
-     * @return string[]
+     * {@inheritdoc}
      */
     public function toHeaders()
     {
@@ -120,10 +105,12 @@ class Cookies implements CookiesInterface
         $result = urlencode($name) . '=' . urlencode($properties['value']);
 
         if (isset($properties['domain'])) {
+            $this->validateAttributeValue((string)$properties['domain'], 'domain');
             $result .= '; domain=' . $properties['domain'];
         }
 
         if (isset($properties['path'])) {
+            $this->validateAttributeValue((string)$properties['path'], 'path');
             $result .= '; path=' . $properties['path'];
         }
 
@@ -150,18 +137,32 @@ class Cookies implements CookiesInterface
             $result .= '; HttpOnly';
         }
 
+        if (isset($properties['samesite'])
+            && in_array(strtolower($properties['samesite']), ['lax', 'strict', 'none'], true)) {
+            // While strtolower is needed for correct comparison, the RFC doesn't care about case
+            $result .= '; SameSite=' . $properties['samesite'];
+        }
+
         return $result;
     }
 
     /**
-     * Parse HTTP request `Cookie:` header and extract
-     * into a PHP associative array.
+     * @param string $value
+     * @param string $attribute
      *
-     * @param  string $header The raw HTTP request `Cookie:` header
-     *
-     * @return array Associative array of cookie names and values
-     *
-     * @throws InvalidArgumentException if the cookie data cannot be parsed
+     * @throws InvalidArgumentException
+     */
+    private function validateAttributeValue(string $value, string $attribute): void
+    {
+        if (preg_match('/[;\x00-\x1F\x7F]/', $value) === 1) {
+            throw new InvalidArgumentException(
+                sprintf('Cookie %s must not contain ";" or control characters.', $attribute)
+            );
+        }
+    }
+
+    /**
+     * {@inheritdoc}
      */
     public static function parseHeader($header)
     {

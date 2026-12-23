@@ -20,15 +20,12 @@ class ComposerStaticIniteb4b9fa30f0a101972eeffd4ed13bced
         array (
             'Psr\\Log\\' => 8,
             'Psr\\Http\\Message\\' => 17,
+            'Psr\\Container\\' => 14,
         ),
         'M' =>
         array (
             'Monolog\\' => 8,
             'MongoDB\\' => 8,
-        ),
-        'I' =>
-        array (
-            'Interop\\Container\\' => 18,
         ),
         'F' =>
         array (
@@ -53,6 +50,10 @@ class ComposerStaticIniteb4b9fa30f0a101972eeffd4ed13bced
         array (
             0 => __DIR__ . '/..' . '/psr/http-message/src',
         ),
+        'Psr\\Container\\' =>
+        array (
+            0 => __DIR__ . '/..' . '/psr/container/src',
+        ),
         'Monolog\\' =>
         array (
             0 => __DIR__ . '/..' . '/monolog/monolog/src/Monolog',
@@ -60,10 +61,6 @@ class ComposerStaticIniteb4b9fa30f0a101972eeffd4ed13bced
         'MongoDB\\' =>
         array (
             0 => __DIR__ . '/..' . '/mongodb/mongodb/src',
-        ),
-        'Interop\\Container\\' =>
-        array (
-            0 => __DIR__ . '/..' . '/container-interop/container-interop/src/Interop/Container',
         ),
         'FastRoute\\' =>
         array (
